@@ -116,7 +116,7 @@ fun LoginScreen(viewModel: ReservaViewModel, navController: NavController) {
                     value = correo,
                     onValueChange = { correo = it; error = false },
                     label = { Text("Correo Institucional") },
-                    placeholder = { Text("ejemplo@colegiomariapaz.cl") }, // texto de ayuda
+                    placeholder = { Text("ejemplo@colegiomarcelapaz.cl") }, // texto de ayuda
                     leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),

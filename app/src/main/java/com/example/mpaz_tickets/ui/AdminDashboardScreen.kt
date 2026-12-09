@@ -430,7 +430,7 @@ fun AdminDashboardScreen(
 @Composable
 fun DialogoCrearUsuario(viewModel: ReservaViewModel, onDismiss: () -> Unit) {
     var nombre by remember { mutableStateOf("") }
-    var correo by remember { mutableStateOf("@colegiomariapaz.cl") }
+    var correo by remember { mutableStateOf("@colegiomarcelapaz.cl") }
     var contrasenia by remember { mutableStateOf("") }
     var rolSeleccionado by remember { mutableStateOf(RolUsuario.AUTORIZADO) }
     var expandedRol by remember { mutableStateOf(false) }

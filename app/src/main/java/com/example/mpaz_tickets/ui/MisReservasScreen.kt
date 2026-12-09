@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,7 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.mpaz_tickets.data.EstadoEnvio
+import com.example.mpaz_tickets.data.ReservaPendienteEntity
 import com.example.mpaz_tickets.model.EstadoReserva
+import com.example.mpaz_tickets.model.tipoEspacioDesdeNombre
 import com.example.mpaz_tickets.model.Reserva
 import com.example.mpaz_tickets.model.ReservaViewModel
 
@@ -43,6 +48,7 @@ import com.example.mpaz_tickets.model.ReservaViewModel
 @Composable
 fun MisReservasScreen(viewModel: ReservaViewModel) {
     val reservasGlobales by viewModel.reservas.collectAsState()
+    val pendientes by viewModel.reservasPendientes.collectAsState()
     val usuarioActual by viewModel.usuarioActual.collectAsState()
     val fotoEvidencia by viewModel.fotoEvidencia.collectAsState()
     val context = LocalContext.current
@@ -127,8 +133,17 @@ fun MisReservasScreen(viewModel: ReservaViewModel) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (reservas.isEmpty()) {
+            if (reservas.isEmpty() && pendientes.isEmpty()) {
                 item { EstadoVacioMisReservas() }
+            }
+
+            // Reservas creadas sin internet: aún no están en el servidor
+            items(pendientes, key = { "pendiente-${it.id}" }) { pendiente ->
+                TarjetaReservaPendiente(
+                    pendiente = pendiente,
+                    onDescartar = { viewModel.descartarPendiente(pendiente.id) },
+                    onReintentar = { viewModel.reintentarPendiente(pendiente.id) }
+                )
             }
 
             items(reservas, key = { it.id }) { reserva ->
@@ -374,5 +389,87 @@ private fun EstadoVacioMisReservas() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+/**
+ * Reserva guardada en el teléfono porque no había internet.
+ *  - EN_COLA: se enviará sola al volver la conexión (se puede descartar).
+ *  - ERROR:   el servidor la rechazó; se muestra su mensaje y se puede reintentar o descartar.
+ */
+@Composable
+private fun TarjetaReservaPendiente(
+    pendiente: ReservaPendienteEntity,
+    onDescartar: () -> Unit,
+    onReintentar: () -> Unit
+) {
+    val conError = pendiente.estadoEnvio == EstadoEnvio.ERROR
+    val color = if (conError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+    val nombreEspacio = tipoEspacioDesdeNombre(pendiente.espacio)?.displayName ?: pendiente.espacio
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(1.dp, color)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    nombreEspacio,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    if (conError) Icons.Default.ErrorOutline else Icons.Default.CloudUpload,
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    if (conError) "No se pudo enviar" else "Pendiente de envío",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = color
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("Curso: ${pendiente.cursoGrupo}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Actividad: ${pendiente.actividadEspecifica}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Fecha: ${pendiente.fechaReserva} | ${pendiente.horaInicio} - ${pendiente.horaFin}",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                if (conError) {
+                    "El servidor la rechazó: ${pendiente.mensajeError.orEmpty()}"
+                } else {
+                    "Guardada en tu teléfono. Se enviará sola cuando vuelva internet."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (conError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                if (conError) {
+                    TextButton(onClick = onReintentar) { Text("Reintentar") }
+                }
+                TextButton(onClick = onDescartar) {
+                    Text("Descartar", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
     }
 }

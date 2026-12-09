@@ -16,6 +16,21 @@ object RetrofitClient {
         .writeTimeout(90, TimeUnit.SECONDS)
         .build()
 
+    // Nager.Date es pública y rápida: timeout corto para que, sin red, no quede nada esperando
+    private val httpFeriados = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    val feriadosApi: FeriadosApi by lazy {
+        Retrofit.Builder()
+            .baseUrl("https://date.nager.at/")
+            .client(httpFeriados)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(FeriadosApi::class.java)
+    }
+
     val api: ApiService by lazy {
         Retrofit.Builder()
             .baseUrl(BASE_URL)

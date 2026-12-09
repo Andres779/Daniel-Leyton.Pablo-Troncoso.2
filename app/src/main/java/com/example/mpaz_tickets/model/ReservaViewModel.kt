@@ -5,7 +5,11 @@ import android.graphics.Bitmap
 import android.provider.CalendarContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.mpaz_tickets.data.FeriadosRepository
+import com.example.mpaz_tickets.data.ReservaPendienteEntity
 import com.example.mpaz_tickets.data.ReservasRepository
+import com.example.mpaz_tickets.data.ResultadoCrear
+import com.example.mpaz_tickets.data.SesionStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,16 +18,22 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
 
-class ReservaViewModel(private val repository: ReservasRepository) : ViewModel() {
+class ReservaViewModel(
+    private val repository: ReservasRepository,
+    private val feriadosRepository: FeriadosRepository,
+    private val sesion: SesionStore
+) : ViewModel() {
 
     // 1. ESTADOS Y FLUJOS (se llenan desde Room, que se sincroniza con la API Spring Boot)
     private val _usuarios = MutableStateFlow<List<Usuario>>(emptyList())
     val usuarios: StateFlow<List<Usuario>> = _usuarios.asStateFlow()
 
-    private val _usuarioActual = MutableStateFlow<Usuario?>(null)
+    // Si hay una sesión guardada, la app abre directo dentro (sin pedir internet para entrar)
+    private val _usuarioActual = MutableStateFlow<Usuario?>(sesion.leer())
     val usuarioActual: StateFlow<Usuario?> = _usuarioActual.asStateFlow()
 
     private val _reservas = MutableStateFlow<List<Reserva>>(emptyList())
@@ -35,6 +45,10 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
     private val _espaciosDetalle = MutableStateFlow<List<EspacioDetalle>>(emptyList())
     val espaciosDetalle: StateFlow<List<EspacioDetalle>> = _espaciosDetalle.asStateFlow()
 
+    // Feriados de Chile (Nager.Date): fecha -> nombre. Si no se pueden obtener queda vacío y la app funciona igual.
+    private val _feriados = MutableStateFlow<Map<LocalDate, String>>(emptyMap())
+    val feriados: StateFlow<Map<LocalDate, String>> = _feriados.asStateFlow()
+
     // Último error de una acción sin pantalla de resultado (opcional: mostrarlo en un Snackbar)
     private val _mensajeError = MutableStateFlow<String?>(null)
     val mensajeError: StateFlow<String?> = _mensajeError.asStateFlow()
@@ -42,6 +56,24 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
     fun limpiarMensajeError() {
         _mensajeError.value = null
     }
+
+    // Avisos informativos (ej. "se enviaron tus reservas guardadas sin conexión")
+    private val _mensajeInfo = MutableStateFlow<String?>(null)
+    val mensajeInfo: StateFlow<String?> = _mensajeInfo.asStateFlow()
+
+    fun limpiarMensajeInfo() {
+        _mensajeInfo.value = null
+    }
+
+    // --- MODO SIN CONEXIÓN ---
+    private val _sinConexion = MutableStateFlow(!repository.hayInternet())
+    val sinConexion: StateFlow<Boolean> = _sinConexion.asStateFlow()
+
+    /** Reservas del usuario actual que se crearon sin internet y aún no llegan al servidor. */
+    val reservasPendientes: StateFlow<List<ReservaPendienteEntity>> =
+        combine(repository.observarPendientes(), _usuarioActual) { lista, usuario ->
+            if (usuario == null) emptyList() else lista.filter { it.solicitanteId == usuario.id }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Las notificaciones siguen siendo locales (la API no las maneja)
     private val _notificacionesInternas = MutableStateFlow<List<NotificacionConDestino>>(emptyList())
@@ -73,6 +105,47 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         viewModelScope.launch { repository.observarEspacios().collect { _espaciosDetalle.value = it } }
         // ...y se refresca desde Neon (vía Spring Boot) al abrir la app
         recargarTodo()
+
+        // Cuando vuelve internet: se envían solas las reservas guardadas y se refresca todo.
+        // (Si la app está cerrada, lo hace EnvioPendientesWorker.)
+        viewModelScope.launch {
+            var primera = true
+            repository.observarConexion().collect { hayInternet ->
+                _sinConexion.value = !hayInternet
+                if (hayInternet) {
+                    enviarPendientesAhora()
+                    if (!primera) recargarTodo() // al abrir la app ya se recargó arriba
+                }
+                primera = false
+            }
+        }
+    }
+
+    private suspend fun enviarPendientesAhora() {
+        val r = repository.enviarPendientes()
+        if (r.enviadas > 0) {
+            cargarReservas()
+            cargarHistorial()
+            _mensajeInfo.value = if (r.enviadas == 1) {
+                "Tu reserva guardada sin conexión se envió al servidor."
+            } else {
+                "Se enviaron ${r.enviadas} reservas guardadas sin conexión."
+            }
+        }
+        if (r.conError > 0) {
+            _mensajeError.value = "Hay reservas guardadas sin conexión que el servidor rechazó. Revísalas en «Reservas»."
+        }
+    }
+
+    fun descartarPendiente(id: Long) {
+        viewModelScope.launch { repository.descartarPendiente(id) }
+    }
+
+    fun reintentarPendiente(id: Long) {
+        viewModelScope.launch {
+            repository.reintentarPendiente(id)
+            if (repository.hayInternet()) enviarPendientesAhora()
+        }
     }
 
     fun recargarTodo() {
@@ -80,6 +153,18 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         viewModelScope.launch { cargarUsuarios() }
         viewModelScope.launch { cargarReservas() }
         viewModelScope.launch { cargarHistorial() }
+        viewModelScope.launch { cargarFeriados() }
+    }
+
+    private suspend fun cargarFeriados() {
+        // También el año siguiente: en diciembre ya se puede reservar para enero.
+        // Un fallo no se muestra al usuario: los feriados son un apoyo, no algo imprescindible.
+        val anio = LocalDate.now().year
+        for (a in listOf(anio, anio + 1)) {
+            feriadosRepository.feriadosDelAnio(a).onSuccess { lista ->
+                _feriados.value = _feriados.value + lista.associate { it.fecha to it.nombre }
+            }
+        }
     }
 
     private suspend fun cargarUsuarios() {
@@ -108,6 +193,7 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         viewModelScope.launch {
             repository.iniciarSesion(correo, contrasenia)
                 .onSuccess { user ->
+                    sesion.guardar(user) // para abrir directo la próxima vez, aunque no haya internet
                     _usuarioActual.value = user
                     cargarReservas()
                     cargarHistorial() // el servidor registró el Login
@@ -119,6 +205,7 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
 
     fun cerrarSesion() {
         registrarEventoApp("Logout", "Usuario ${_usuarioActual.value?.nombre} cerró sesión")
+        sesion.borrar()
         _usuarioActual.value = null
     }
 
@@ -192,11 +279,12 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
         val cantidad = cantidadParticipantesStr.toIntOrNull() ?: 0
 
         viewModelScope.launch {
-            repository.crearReserva(
-                usuario.id, espacio, motivo, fechaReserva, horaInicio, horaFin,
+            val resultado = repository.crearReservaConCola(
+                usuario.id, usuario.nombre, espacio, motivo, fechaReserva, horaInicio, horaFin,
                 actividadEspecifica, cursoGrupo, cantidad
             )
-                .onSuccess {
+            when (resultado) {
+                is ResultadoCrear.Enviada -> {
                     cargarReservas()
                     cargarHistorial()
                     _usuarios.value.filter { it.rol == RolUsuario.INSPECTORIA }.forEach { inspector ->
@@ -209,7 +297,10 @@ class ReservaViewModel(private val repository: ReservasRepository) : ViewModel()
                     }
                     onResultado("Éxito")
                 }
-                .onFailure { onResultado(it.message ?: "No se pudo crear la reserva") }
+                // Sin internet: quedó guardada en el teléfono y se enviará sola al volver la conexión
+                is ResultadoCrear.EnCola -> onResultado(RESULTADO_EN_COLA)
+                is ResultadoCrear.Rechazada -> onResultado(resultado.mensaje)
+            }
         }
     }
 
@@ -351,3 +442,6 @@ data class NotificacionConDestino(
     val esGlobalInspectoria: Boolean,
     val notificacion: Notificacion
 )
+
+/** Valor que recibe `onResultado` de crearReserva cuando no había internet y la reserva quedó en cola. */
+const val RESULTADO_EN_COLA = "EN_COLA"

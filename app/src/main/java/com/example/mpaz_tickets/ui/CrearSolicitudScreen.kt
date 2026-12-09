@@ -1,7 +1,9 @@
 package com.example.mpaz_tickets.ui
 
+import android.widget.Toast
 import androidx.compose.runtime.saveable.rememberSaveable
-import android.app.DatePickerDialog
+import androidx.compose.ui.platform.LocalContext
+import com.example.mpaz_tickets.model.RESULTADO_EN_COLA
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,13 +15,14 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.mpaz_tickets.model.TipoEspacio
 import com.example.mpaz_tickets.model.ReservaViewModel
-import java.util.Calendar
+import com.example.mpaz_tickets.model.aFechaReservaOrNull
+import com.example.mpaz_tickets.model.formatoReserva
+import java.time.LocalDate
 
 /** Tarjeta que agrupa un bloque de campos del formulario bajo un título. */
 @Composable
@@ -51,9 +54,10 @@ private fun SeccionFormulario(
 @Composable
 fun CrearReservaScreen(
     viewModel: ReservaViewModel,
+    espacioInicial: TipoEspacio? = null, // viene del detalle del espacio
     onReservaCreada: () -> Unit
 ) {
-    var espacio by rememberSaveable { mutableStateOf(TipoEspacio.LABORATORIO) }
+    var espacio by rememberSaveable { mutableStateOf(espacioInicial ?: TipoEspacio.LABORATORIO) }
     var fechaReserva by rememberSaveable { mutableStateOf("") }
 
     var actividadEspecifica by rememberSaveable { mutableStateOf("") }
@@ -64,7 +68,13 @@ fun CrearReservaScreen(
     var mensajeError by rememberSaveable { mutableStateOf("") }
 
     var mostrarDialogoConfirmacion by rememberSaveable { mutableStateOf(false) }
+    var mostrarCalendario by rememberSaveable { mutableStateOf(false) }
 
+    // Feriados de Chile (Nager.Date): se deshabilitan en el calendario y se avisa si la fecha elegida lo es
+    val feriados by viewModel.feriados.collectAsState()
+    val nombreFeriado = fechaReserva.aFechaReservaOrNull()?.let { feriados[it] }
+
+    val context = LocalContext.current
     val formaCampo = RoundedCornerShape(14.dp)
 
     val bloquesHorarios = listOf(
@@ -94,29 +104,6 @@ fun CrearReservaScreen(
     var expandedInicio by rememberSaveable { mutableStateOf(false) }
     var expandedFin by rememberSaveable { mutableStateOf(false) }
     var expandedCurso by rememberSaveable { mutableStateOf(false) }
-
-    // Configuración del Calendario Nativo de Android (Exigiendo 1 día de anticipación)
-    val context = LocalContext.current
-    val calendar = Calendar.getInstance().apply {
-        add(Calendar.DAY_OF_YEAR, 1) // Suma 1 día para que el mínimo sea mañana
-    }
-    val year = calendar.get(Calendar.YEAR)
-    val month = calendar.get(Calendar.MONTH)
-    val day = calendar.get(Calendar.DAY_OF_MONTH)
-
-    val datePickerDialog = DatePickerDialog(
-        context,
-        { _, selectedYear, selectedMonth, selectedDay ->
-            val mesFormateado = String.format("%02d", selectedMonth + 1)
-            val diaFormateado = String.format("%02d", selectedDay)
-            fechaReserva = "$diaFormateado/$mesFormateado/$selectedYear"
-        },
-        year,
-        month,
-        day
-    ).apply {
-        datePicker.minDate = calendar.timeInMillis
-    }
 
     Column(
         modifier = Modifier
@@ -180,7 +167,18 @@ fun CrearReservaScreen(
                 shape = formaCampo,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { datePickerDialog.show() },
+                    .clickable { mostrarCalendario = true },
+                isError = nombreFeriado != null,
+                supportingText = {
+                    when {
+                        nombreFeriado != null -> Text(
+                            "Ese día es feriado ($nombreFeriado). Elige otra fecha.",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        feriados.isNotEmpty() -> Text("Los feriados de Chile no se pueden reservar.")
+                        else -> Unit
+                    }
+                },
                 enabled = false,
                 colors = OutlinedTextFieldDefaults.colors(
                     disabledTextColor = MaterialTheme.colorScheme.onSurface,
@@ -190,7 +188,7 @@ fun CrearReservaScreen(
                     disabledTrailingIconColor = MaterialTheme.colorScheme.primary
                 ),
                 trailingIcon = {
-                    IconButton(onClick = { datePickerDialog.show() }) {
+                    IconButton(onClick = { mostrarCalendario = true }) {
                         Icon(Icons.Default.DateRange, contentDescription = "Abrir Calendario")
                     }
                 }
@@ -359,6 +357,7 @@ fun CrearReservaScreen(
 
         // Botón de Envío (Validando que los campos clave no estén vacíos)
         val formularioValido = fechaReserva.isNotBlank() &&
+                nombreFeriado == null &&
                 actividadEspecifica.isNotBlank() &&
                 cursoGrupo.isNotBlank() &&
                 cantidadParticipantes.isNotBlank() &&
@@ -411,6 +410,14 @@ fun CrearReservaScreen(
                         ) { resultado ->
                             if (resultado == "Éxito") {
                                 onReservaCreada()
+                            } else if (resultado == RESULTADO_EN_COLA) {
+                                // Sin internet: quedó guardada en el teléfono y se envía sola
+                                Toast.makeText(
+                                    context,
+                                    "Sin conexión: tu reserva quedó guardada y se enviará sola cuando vuelva internet.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                onReservaCreada()
                             } else {
                                 // Error del servidor (capacidad excedida, 24 h, choque de horario...)
                                 mensajeError = resultado
@@ -426,6 +433,15 @@ fun CrearReservaScreen(
                     Text("Cancelar")
                 }
             }
+        )
+    }
+
+    if (mostrarCalendario) {
+        DialogoFechaReserva(
+            feriados = feriados,
+            minima = LocalDate.now().plusDays(1), // 1 día de anticipación como mínimo
+            onFechaElegida = { fechaReserva = it.formatoReserva() },
+            onCerrar = { mostrarCalendario = false }
         )
     }
 }

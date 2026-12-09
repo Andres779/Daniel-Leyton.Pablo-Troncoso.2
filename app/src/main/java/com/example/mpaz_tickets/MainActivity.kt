@@ -11,6 +11,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,20 +32,23 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import androidx.navigation.NavType
+import androidx.navigation.navArgument
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.mpaz_tickets.model.RolUsuario
+import com.example.mpaz_tickets.model.TipoEspacio
+import com.example.mpaz_tickets.model.tipoEspacioDesdeNombre
 import com.example.mpaz_tickets.model.ReservaViewModel
 import com.example.mpaz_tickets.ui.*
 import com.example.mpaz_tickets.ui.theme.MPAZ_ticketsTheme
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.room.Room
-import com.example.mpaz_tickets.data.AppDatabase
-import com.example.mpaz_tickets.data.ReservasRepository
+import com.example.mpaz_tickets.data.EstadoEnvio
+import com.example.mpaz_tickets.data.FeriadosRepository
 import com.example.mpaz_tickets.network.RetrofitClient
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,19 +68,17 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
-        // Almacenamiento local (caché de lo que hay en Neon)
-        val db = Room.databaseBuilder(
-            applicationContext,
-            AppDatabase::class.java,
-            "reservas.db"
-        ).fallbackToDestructiveMigration().build()
-
-        val repository = ReservasRepository(RetrofitClient.api, db)
+        // La base de datos y el repositorio son únicos para toda la app (los comparte el Worker de envío)
+        val app = application as MpazApp
 
         val factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 @Suppress("UNCHECKED_CAST")
-                return ReservaViewModel(repository) as T
+                return ReservaViewModel(
+                    app.repository,
+                    FeriadosRepository(RetrofitClient.feriadosApi),
+                    app.sesion
+                ) as T
             }
         }
 
@@ -93,9 +96,16 @@ class MainActivity : ComponentActivity() {
 sealed class Screen(val route: String) {
     object Login : Screen("login")
     object Home : Screen("home")
-    object CrearReserva : Screen("crear_reserva")
+    // El espacio es opcional: desde la barra inferior no viene, desde el detalle de un espacio sí
+    object CrearReserva : Screen("crear_reserva?espacio={espacio}") {
+        const val IR_A = "crear_reserva"
+        fun conEspacio(tipo: TipoEspacio) = "crear_reserva?espacio=${tipo.name}"
+    }
     object MisReservas : Screen("mis_reservas")
     object Catalogo : Screen("catalogo")
+    object DetalleEspacio : Screen("espacio/{tipo}") {
+        fun conTipo(tipo: TipoEspacio) = "espacio/${tipo.name}"
+    }
     object BloquearEspacio : Screen("bloquear_espacio")
     object AdminDashboard : Screen("admin_dashboard")
     object Historial : Screen("historial")
@@ -117,8 +127,49 @@ fun MainApp(viewModel: ReservaViewModel) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val usuarioActual by viewModel.usuarioActual.collectAsState()
+    val sinConexion by viewModel.sinConexion.collectAsState()
+    val pendientes by viewModel.reservasPendientes.collectAsState()
+    val mensajeInfo by viewModel.mensajeInfo.collectAsState()
+    val mensajeError by viewModel.mensajeError.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var confirmarCierreSesion by remember { mutableStateOf(false) }
+
+    // Si hay una sesión guardada, la app abre directo en Inicio (sirve sin internet).
+    // Se decide una sola vez: después, cerrar sesión navega a Login explícitamente.
+    val destinoInicial = remember {
+        if (viewModel.usuarioActual.value != null) Screen.Home.route else Screen.Login.route
+    }
+
+    // Avisos: "se enviaron tus reservas" siempre; errores de red solo si hay conexión
+    // (sin internet ya lo explica la barra de "Sin conexión").
+    LaunchedEffect(mensajeInfo) {
+        mensajeInfo?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.limpiarMensajeInfo()
+        }
+    }
+    LaunchedEffect(mensajeError, sinConexion) {
+        mensajeError?.let {
+            if (!sinConexion) snackbarHostState.showSnackbar(it)
+            viewModel.limpiarMensajeError()
+        }
+    }
 
     val mostrarElementosNavegacion = currentRoute != Screen.Login.route && usuarioActual != null
+
+    // Navegación jerárquica: las pantallas de segundo nivel muestran flecha de volver y su propio título.
+    // "Nueva reserva" es de segundo nivel solo si se abrió desde el detalle de un espacio.
+    val vieneDeDetalle = currentRoute == Screen.CrearReserva.route &&
+        navController.previousBackStackEntry?.destination?.route == Screen.DetalleEspacio.route
+    val esPantallaSecundaria = vieneDeDetalle ||
+        currentRoute == Screen.DetalleEspacio.route ||
+        currentRoute == Screen.BloquearEspacio.route
+    val tituloBarra = when {
+        currentRoute == Screen.DetalleEspacio.route -> "Detalle del espacio"
+        currentRoute == Screen.BloquearEspacio.route -> "Bloquear espacio"
+        vieneDeDetalle -> "Nueva reserva"
+        else -> "MPAZ Reservas"
+    }
 
     // Colores de la barra superior: verde azulado de marca  (claro) / verde azulado profundo (oscuro)
     val oscuro = isSystemInDarkTheme()
@@ -126,6 +177,7 @@ fun MainApp(viewModel: ReservaViewModel) {
     val barraContenido = if (oscuro) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (mostrarElementosNavegacion) {
                 val notificaciones by viewModel.notificaciones.collectAsState()
@@ -156,9 +208,16 @@ fun MainApp(viewModel: ReservaViewModel) {
                             }
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                "MPAZ Reservas",
+                                tituloBarra,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    },
+                    navigationIcon = {
+                        if (esPantallaSecundaria) {
+                            IconButton(onClick = { navController.popBackStack() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                            }
                         }
                     },
                     actions = {
@@ -219,12 +278,8 @@ fun MainApp(viewModel: ReservaViewModel) {
                         }
 
                         // Botón de Cerrar Sesión
-                        IconButton(onClick = {
-                            viewModel.cerrarSesion()
-                            navController.navigate(Screen.Login.route) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }) {
+                        // Pide confirmación: antes cerraba la sesión al primer toque
+                        IconButton(onClick = { confirmarCierreSesion = true }) {
                             Icon(Icons.Default.ExitToApp, contentDescription = "Cerrar Sesión")
                         }
                     }
@@ -258,7 +313,7 @@ fun MainApp(viewModel: ReservaViewModel) {
                         label = { Text("Crear", maxLines = 1) },
                         selected = currentRoute == Screen.CrearReserva.route,
                         colors = coloresItem,
-                        onClick = { navController.navegarA(Screen.CrearReserva.route) }
+                        onClick = { navController.navegarA(Screen.CrearReserva.IR_A) }
                     )
                     NavigationBarItem(
                         icon = { Icon(Icons.Default.EventAvailable, contentDescription = "Mis Reservas") },
@@ -270,7 +325,7 @@ fun MainApp(viewModel: ReservaViewModel) {
                     NavigationBarItem(
                         icon = { Icon(Icons.Default.MeetingRoom, contentDescription = "Espacios") },
                         label = { Text("Espacios", maxLines = 1) },
-                        selected = currentRoute == Screen.Catalogo.route,
+                        selected = currentRoute == Screen.Catalogo.route || currentRoute == Screen.DetalleEspacio.route,
                         colors = coloresItem,
                         onClick = { navController.navegarA(Screen.Catalogo.route) }
                     )
@@ -280,7 +335,7 @@ fun MainApp(viewModel: ReservaViewModel) {
                             icon = { Icon(Icons.Default.SupervisorAccount, contentDescription = "Inspectoría") },
                             // "Inspectoría" no cabía en una línea y se cortaba; "Panel" sí
                             label = { Text("Panel", maxLines = 1) },
-                            selected = currentRoute == Screen.AdminDashboard.route,
+                            selected = currentRoute == Screen.AdminDashboard.route || currentRoute == Screen.BloquearEspacio.route,
                             colors = coloresItem,
                             onClick = { navController.navegarA(Screen.AdminDashboard.route) }
                         )
@@ -296,10 +351,14 @@ fun MainApp(viewModel: ReservaViewModel) {
             }
         }
     ) { innerPadding ->
+      Column(modifier = Modifier.padding(innerPadding)) {
+        if (sinConexion && usuarioActual != null) {
+            BannerSinConexion()
+        }
         NavHost(
             navController = navController,
-            startDestination = Screen.Login.route,
-            modifier = Modifier.padding(innerPadding),
+            startDestination = destinoInicial,
+            modifier = Modifier.weight(1f),
             enterTransition = { fadeIn(tween(300)) + slideInHorizontally(tween(300)) { it / 8 } },
             exitTransition = { fadeOut(tween(200)) },
             popEnterTransition = { fadeIn(tween(300)) },
@@ -311,12 +370,23 @@ fun MainApp(viewModel: ReservaViewModel) {
             composable(Screen.Home.route) { HomeScreen(viewModel) }
 
             // 7. Llamada a la nueva pantalla CrearReservaScreen
-            composable(Screen.CrearReserva.route) {
-                CrearReservaScreen(viewModel, onReservaCreada = {
-                    navController.navigate(Screen.Home.route) {
-                        popUpTo(Screen.Home.route) { inclusive = true }
-                    }
+            composable(
+                route = Screen.CrearReserva.route,
+                arguments = listOf(navArgument("espacio") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
                 })
+            ) { entrada ->
+                CrearReservaScreen(
+                    viewModel,
+                    espacioInicial = tipoEspacioDesdeNombre(entrada.arguments?.getString("espacio")),
+                    onReservaCreada = {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(Screen.Home.route) { inclusive = true }
+                        }
+                    }
+                )
             }
 
             composable(Screen.BloquearEspacio.route) {
@@ -327,7 +397,27 @@ fun MainApp(viewModel: ReservaViewModel) {
 
             // 8. Llamada a la nueva pantalla MisReservasScreen
             composable(Screen.MisReservas.route) { MisReservasScreen(viewModel) }
-            composable(Screen.Catalogo.route) { CatalogoScreen(viewModel) }
+            composable(Screen.Catalogo.route) {
+                CatalogoScreen(
+                    viewModel,
+                    onEspacioClick = { tipo -> navController.navigate(Screen.DetalleEspacio.conTipo(tipo)) }
+                )
+            }
+
+            // Segundo nivel: detalle de un espacio, desde donde se abre "Nueva reserva" con el espacio elegido
+            composable(
+                route = Screen.DetalleEspacio.route,
+                arguments = listOf(navArgument("tipo") { type = NavType.StringType })
+            ) { entrada ->
+                val tipo = tipoEspacioDesdeNombre(entrada.arguments?.getString("tipo"))
+                if (tipo != null) {
+                    DetalleEspacioScreen(
+                        viewModel,
+                        tipo,
+                        onReservar = { navController.navigate(Screen.CrearReserva.conEspacio(tipo)) }
+                    )
+                }
+            }
 
             composable(Screen.AdminDashboard.route) {
                 AdminDashboardScreen(
@@ -336,6 +426,80 @@ fun MainApp(viewModel: ReservaViewModel) {
                 )
             }
             composable(Screen.Historial.route) { HistorialScreen(viewModel) }
+        }
+      }
+    }
+
+    // --- Confirmación de cierre de sesión ---
+    if (confirmarCierreSesion) {
+        val enCola = pendientes.count { it.estadoEnvio == EstadoEnvio.EN_COLA }
+        AlertDialog(
+            onDismissRequest = { confirmarCierreSesion = false },
+            shape = RoundedCornerShape(20.dp),
+            icon = { Icon(Icons.Default.ExitToApp, contentDescription = null) },
+            title = { Text("¿Cerrar sesión?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Saldrás de tu cuenta y tendrás que iniciar sesión de nuevo.")
+                    if (enCola > 0) {
+                        Text(
+                            if (enCola == 1) {
+                                "Tienes 1 reserva guardada sin conexión. Se enviará igual cuando vuelva internet."
+                            } else {
+                                "Tienes $enCola reservas guardadas sin conexión. Se enviarán igual cuando vuelva internet."
+                            },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (sinConexion) {
+                        Text(
+                            "Ahora no hay internet: no podrás volver a entrar hasta que tengas conexión.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmarCierreSesion = false
+                        viewModel.cerrarSesion()
+                        navController.navigate(Screen.Login.route) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
+                ) {
+                    Text("Cerrar sesión", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmarCierreSesion = false }) { Text("Cancelar") }
+            }
+        )
+    }
+}
+
+/** Franja que avisa que no hay internet, pero que la app sigue funcionando. */
+@Composable
+private fun BannerSinConexion() {
+    Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.CloudOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Sin conexión. Puedes crear reservas: se enviarán solas cuando vuelva internet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
         }
     }
 }

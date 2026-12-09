@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
@@ -16,12 +17,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.mpaz_tickets.model.ReservaViewModel
 import com.example.mpaz_tickets.model.RolUsuario
+import com.example.mpaz_tickets.model.TipoEspacio
 import com.example.mpaz_tickets.ui.theme.ColorAprobada
 import com.example.mpaz_tickets.ui.theme.ColorPendiente
 import com.example.mpaz_tickets.ui.theme.ColorRechazada
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatalogoScreen(viewModel: ReservaViewModel) {
+fun CatalogoScreen(viewModel: ReservaViewModel, onEspacioClick: (TipoEspacio) -> Unit) {
     val usuarioActual by viewModel.usuarioActual.collectAsState()
     val listaEspacios by viewModel.espaciosDetalle.collectAsState()
 
@@ -43,14 +46,10 @@ fun CatalogoScreen(viewModel: ReservaViewModel) {
                 var menuExpandido by remember { mutableStateOf(false) }
 
                 // Color semántico por estado del espacio
-                val colorEstado = when (espacio.estado) {
-                    "Disponible" -> ColorAprobada
-                    "Ocupado" -> ColorPendiente
-                    "En Mantenimiento" -> MaterialTheme.colorScheme.secondary
-                    else -> ColorRechazada
-                }
+                val colorEstado = colorEstadoEspacio(espacio.estado)
 
                 Card(
+                    onClick = { onEspacioClick(espacio.tipo) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -125,6 +124,22 @@ fun CatalogoScreen(viewModel: ReservaViewModel) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("${espacio.capacidad} pers.", style = MaterialTheme.typography.bodySmall)
                                 }
+                            }
+
+                            // Pista visual de que la tarjeta lleva al detalle del espacio
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Ver detalle", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
 
                             if (usuarioActual?.rol == RolUsuario.INSPECTORIA) {
